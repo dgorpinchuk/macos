@@ -1,5 +1,5 @@
 # ============================================================
-# Quick Menu 3.5
+# Quick Menu 3.6 Light
 # macOS · zsh · fzf
 # ============================================================
 
@@ -12,6 +12,7 @@ typeset -g _LAUNCHER_VPN_TCP="$HOME/ya_vpn/tcpstart.sh"
 # ============================================================
 
 _launcher_select() {
+  [[ -t 2 ]] || return 1
   fzf \
     --height=80% \
     --layout=reverse \
@@ -48,135 +49,6 @@ _launcher_format_items() {
 }
 
 # ============================================================
-# Dynamic statuses
-# ============================================================
-
-_launcher_git_status() {
-  local root branch
-  root=$(git rev-parse --show-toplevel 2>/dev/null) || {
-    print -r -- "не в репозитории"
-    return
-  }
-  branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null)
-  [[ -n "$branch" ]] || branch="detached HEAD"
-  print -r -- "${root:t} · $branch"
-}
-
-# ============================================================
-# Ollama model management
-# ============================================================
-
-# Return installed model names from Ollama's local model list.
-_launcher_ollama_installed() {
-  local output
-  output=$(ollama list 2>/dev/null) || {
-    print -r -- "Не удалось получить список установленных моделей Ollama." >&2
-    return 1
-  }
-  print -r -- "$output" | awk 'NR > 1 && NF { print $1 }'
-}
-
-# Interactive model picker: the first column is the returned model name;
-# the second column makes the model name visible with _launcher_select.
-_launcher_ollama_pick() {
-  local kind="$1" title="$2" output selected model
-  local -a models choices
-
-  case "$kind" in
-    installed) output=$(_launcher_ollama_installed) || return 1 ;;
-    loaded) output=$(_launcher_ollama_loaded) || return 1 ;;
-    *) return 1 ;;
-  esac
-
-  if [[ -z "$output" ]]; then
-    if [[ "$kind" == installed ]]; then
-      print -r -- "Установленных моделей нет."
-    else
-      print -r -- "Загруженных моделей нет."
-    fi
-    return 1
-  fi
-
-  models=("${(@f)output}")
-  for model in "${models[@]}"; do
-    choices+=("$model|$model")
-  done
-
-  selected=$(printf '%s\n' "${choices[@]}" | _launcher_select "$title") || return 1
-  REPLY="${selected%%|*}"
-  return 0
-}
-
-# Names are taken only from currently loaded models, not the installed list.
-_launcher_ollama_loaded() {
-  local output
-  output=$(ollama ps 2>/dev/null) || {
-    print -r -- "Не удалось получить список загруженных моделей Ollama." >&2
-    return 1
-  }
-  print -r -- "$output" | awk 'NR > 1 && NF { print $1 }'
-}
-
-_launcher_ollama_stop() {
-  local mode="$1" model output
-  local -a models
-  output=$(_launcher_ollama_loaded) || return 1
-  [[ -n "$output" ]] && models=("${(@f)output}")
-
-  if (( ${#models} == 0 )); then
-    print -r -- "Загруженных моделей нет."
-    return 0
-  fi
-
-  if [[ "$mode" == one ]]; then
-    _launcher_ollama_pick loaded "Выгрузить модель" || return 0
-    model="$REPLY"
-    print -r -- "Выгружаю: $model"
-    ollama stop "$model"
-    return $?
-  fi
-
-  print -r -- "Загруженные модели:"
-  printf '  %s\n' "${models[@]}"
-  _launcher_prompt "Выгрузить все ${#models} моделей? [y/n]" yesno || return 0
-  [[ "$REPLY" == yes ]] || return 0
-
-  for model in "${models[@]}"; do
-    print -r -- "Выгружаю: $model"
-    ollama stop "$model" || print -r -- "Ошибка выгрузки: $model" >&2
-  done
-  print -r -- "Текущие загруженные модели:"
-  ollama ps
-}
-
-# Install a model by its Ollama registry name. The CLI takes a model name,
-# not a local file path; arbitrary shell input is never evaluated.
-_qm_ollama_pull() {
-  local model
-  while true; do
-    _launcher_prompt 'Модель для установки (например, qwen3:8b)' || return 10
-    model="$REPLY"
-    if [[ "$model" =~ '^[A-Za-z0-9][A-Za-z0-9._:/-]*$' ]]; then
-      break
-    fi
-    print -r -- 'Недопустимое имя модели. Пример: qwen3:8b или library/model:tag.'
-  done
-  print -r -- "Загружаю модель: $model"
-  ollama pull "$model"
-}
-
-# Delete a locally installed model only after explicit confirmation.
-# Returns 0 only if model deletion succeeded, 1 if cancelled/failed.
-_qm_ollama_remove_model() {
-  local model="$1"
-  print -r -- "Удалить локальную модель: $model"
-  print -r -- 'Это удалит модель с диска, а не просто выгрузит её из памяти.'
-  _launcher_prompt 'Подтвердить удаление? [y/n]' yesno || return 1
-  [[ "$REPLY" == yes ]] || return 1
-  ollama rm "$model"
-}
-
-# ============================================================
 # Corporate VPN
 # ============================================================
 
@@ -210,7 +82,8 @@ _qm_after() {
   while true; do
     print
     print -n -- 'Enter / Esc — на уровень назад · r — повтор · m — главное меню · q — выход: '
-    read -rsk 1 key || { print; return 11; }
+    [[ -t 2 ]] || return 13
+    read -rsk 1 key || { print; return 13; }
     print
     case "$key" in
       ''|$'\n'|$'\r'|$'\e') return 11 ;;
@@ -226,6 +99,7 @@ _qm_after() {
 _launcher_prompt() {
   local label="$1" kind="${2:-text}" value minimum maximum
   while true; do
+    [[ -t 2 ]] || return 130
     read -r "value?$label: " || return 130
     if [[ -z "${value//[[:space:]]/}" ]]; then
       print -r -- 'Введите значение (Ctrl+C — отмена).'
@@ -360,15 +234,13 @@ _qm_network_prepare_core() {
     ping)
       selected=$(printf '%s\n' \
         '4|4 пакета' '10|10 пакетов' \
-        'continuous|Непрерывно (Ctrl+C — остановить)' \
-        'ipv6|IPv6 — 4 пакета' | _launcher_select 'Ping') || return 10
+          'ipv6|IPv6 — 4 пакета' | _launcher_select 'Ping') || return 10
       mode="${selected%%|*}"
       _qm_history_input hosts 'IP или домен' || return 20
       target="$REPLY"
       case "$mode" in
         4) _QM_LAST_NETWORK_CMD=(ping -c 4 "$target") ;;
         10) _QM_LAST_NETWORK_CMD=(ping -c 10 "$target") ;;
-        continuous) _QM_LAST_NETWORK_CMD=(ping "$target") ;;
         ipv6) _QM_LAST_NETWORK_CMD=(ping6 -c 4 "$target") ;;
       esac ;;
     dns)
@@ -376,7 +248,6 @@ _qm_network_prepare_core() {
         'dig|dig — полный ответ' 'short|dig — краткий ответ' \
         'type|Выбрать тип записи' 'cloudflare|Cloudflare · 1.1.1.1' \
         'google|Google · 8.8.8.8' 'custom|Указать DNS-сервер' \
-        'trace|dig +trace — делегирование' \
         'nslookup|nslookup — стандартный запрос' \
         'reverse|Обратный DNS — PTR' | _launcher_select 'DNS Lookup') || return 10
       mode="${selected%%|*}"
@@ -398,7 +269,6 @@ _qm_network_prepare_core() {
         cloudflare) _QM_LAST_NETWORK_CMD=(dig @1.1.1.1 "$target") ;;
         google) _QM_LAST_NETWORK_CMD=(dig @8.8.8.8 "$target") ;;
         custom) _QM_LAST_NETWORK_CMD=(dig "@$server" "$target") ;;
-        trace) _QM_LAST_NETWORK_CMD=(dig +trace "$target") ;;
         nslookup) _QM_LAST_NETWORK_CMD=(nslookup "$target") ;;
         reverse) _QM_LAST_NETWORK_CMD=(dig -x "$target") ;;
       esac ;;
@@ -478,8 +348,6 @@ _qm_network_prepare_core() {
             _QM_LAST_NETWORK_CMD=(networksetup -getinfo "$REPLY")
           fi ;;
       esac ;;
-    quality)
-      _QM_LAST_NETWORK_CMD=(networkQuality) ;;
     *) return 10 ;;
   esac
   _QM_LAST_NETWORK_DESC="${(j: :)_QM_LAST_NETWORK_CMD}"
@@ -508,7 +376,6 @@ _launcher_network() {
       'http|HTTP / HTTPS — диагностика'
       'port|TCP — проверить порт'
       'info|macOS — сетевые параметры'
-      'quality|Network Quality — тест соединения'
     )
     (( ${#_QM_LAST_NETWORK_CMD[@]} > 0 )) &&
       network_items=('repeat|Повторить последнюю проверку' "${network_items[@]}")
@@ -840,117 +707,8 @@ _qm_adb_pick() {
 }
 
 # ============================================================
-# Interactive selectors for list-oriented tools
+# Interactive selectors for Git and other lightweight tools
 # ============================================================
-
-# All list pickers receive key|human-readable label. No implicit action:
-# Esc always backs out to the previous menu.
-_qm_ollama_browse() {
-  local kind="$1" selected name action rc output line
-  local -a entries
-
-  while true; do
-    if [[ "$kind" == installed ]]; then
-      output=$(ollama list 2>&1) || { print -r -- "$output"; return 0; }
-    else
-      output=$(ollama ps 2>&1) || { print -r -- "$output"; return 0; }
-    fi
-    entries=('all|Показать полную таблицу')
-    while IFS= read -r line; do
-      [[ -n "$line" ]] || continue
-      name="${line%%[[:space:]]*}"
-      [[ -z "$name" || "$name" == NAME ]] && continue
-      entries+=("$name|$line")
-    done <<< "$output"
-
-    if (( ${#entries} == 1 )); then
-      print -r -- 'Моделей в этом списке нет.'
-      return 0
-    fi
-    selected=$(printf '%s\n' "${entries[@]}" | _launcher_select 'Ollama · выбрать модель') || return 10
-    name="${selected%%|*}"
-    if [[ "$name" == all ]]; then
-      if [[ "$kind" == installed ]]; then ollama list; else ollama ps; fi
-      return 0
-    fi
-
-    # Esc: action menu -> model list. Enter after execution -> action menu.
-    while true; do
-      if [[ "$kind" == loaded ]]; then
-        selected=$(printf '%s\n' \
-          'show|Информация о модели' \
-          'stop|Выгрузить модель из памяти' | _launcher_select "$name") || break
-      else
-        selected=$(printf '%s\n' \
-          'show|Информация о модели' \
-          'run|Запустить модель' \
-          'remove|Удалить модель с диска' | _launcher_select "$name") || break
-      fi
-      action="${selected%%|*}"
-      while true; do
-        if [[ "$action" == remove ]]; then
-          if _qm_ollama_remove_model "$name"; then
-            _qm_after
-            rc=$?
-            (( rc == 12 || rc == 13 )) && return "$rc"
-            # Refresh the installed-model list after deletion.
-            break 2
-          fi
-          # A cancelled deletion keeps the user at this model's actions.
-          break
-        fi
-        case "$action" in
-          show) ollama show "$name" ;;
-          run) ollama run "$name" ;;
-          stop) ollama stop "$name" ;;
-        esac
-        _qm_after
-        rc=$?
-        case "$rc" in
-          10) continue ;;  # repeat same action
-          11) break ;;     # back to model action menu
-          12|13) return "$rc" ;;
-        esac
-      done
-    done
-  done
-}
-
-# Homebrew package list: inspect a package without memorizing its name.
-_qm_brew_browse() {
-  local selected name output kind line
-  local -a entries
-  output=$(brew list --formula -1 2>&1) || { print -r -- "$output"; return 0; }
-  entries=("all|Показать весь список установленных пакетов")
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && entries+=("formula:$line|$line · formula")
-  done <<< "$output"
-  output=$(brew list --cask -1 2>&1) || { print -r -- "$output"; return 0; }
-  while IFS= read -r line; do
-    [[ -n "$line" ]] && entries+=("cask:$line|$line · cask")
-  done <<< "$output"
-
-  while true; do
-    selected=$(printf '%s\n' "${entries[@]}" | _launcher_select 'Homebrew · пакеты') || return 10
-    name="${selected%%|*}"
-    if [[ "$name" == all ]]; then
-      brew list
-      return 0
-    fi
-    kind="${name%%:*}"
-    name="${name#*:}"
-    case "$kind" in
-      formula) brew info --formula "$name" ;;
-      cask) brew info --cask "$name" ;;
-    esac
-    _qm_after
-    case $? in
-      10|11) continue ;;
-      12) return 12 ;;
-      13) return 13 ;;
-    esac
-  done
-}
 
 # Git branches: branch name -> inspect recent history or summary.
 _qm_git_branches_browse() {
@@ -1201,27 +959,9 @@ _qm_git_log_browse() {
 _qm_action_picker() {
   local category="$1" selected
   case "$category" in
-    ollama)
-      selected=$(printf '%s\n' \
-        'list|Установленные модели · выбрать' 'ps|Загруженные модели · выбрать' \
-        'run|Запустить модель' 'show|Информация о модели' \
-        'stopone|Выгрузить выбранную модель' \
-        'stopall|Выгрузить все модели' \
-        'pull|Установить модель (ollama pull)' \
-        'remove|Удалить установленную модель' \
-        'version|Версия Ollama' |
-        _launcher_select 'Ollama') || return 10 ;;
-    codex)
-      selected=$(printf '%s\n' 'start|Запустить Codex CLI' \
-        'resume|Продолжить сессию Codex' | _launcher_select 'Codex') || return 10 ;;
     vpn)
       selected=$(printf '%s\n' 'udp|Подключиться через UDP' \
         'tcp|Подключиться через TCP' | _launcher_select 'Yandex VPN') || return 10 ;;
-    homebrew)
-      selected=$(printf '%s\n' 'list|Установленные пакеты · выбрать' \
-        'update|Обновить индексы Homebrew' \
-        'upgrade|Обновить пакеты' 'doctor|Диагностика Homebrew' |
-        _launcher_select 'Homebrew') || return 10 ;;
     git)
       selected=$(printf '%s\n' 'status|Статус репозитория' \
         'log|Последние 10 коммитов · выбрать' 'branch|Локальные ветки · выбрать' \
@@ -1253,34 +993,8 @@ _qm_execute_action() {
   local category="$1" action="$2" model serial
   print
   case "$category:$action" in
-    ollama:list) _qm_ollama_browse installed ;;
-    ollama:ps) _qm_ollama_browse loaded ;;
-    ollama:version) ollama --version ;;
-    ollama:pull) _qm_ollama_pull ;;
-    ollama:remove)
-      _launcher_ollama_pick installed 'Удалить установленную модель' || return 10
-      model="$REPLY"
-      _qm_ollama_remove_model "$model" || return 10 ;;
-    ollama:stopone) _launcher_ollama_stop one ;;
-    ollama:stopall) _launcher_ollama_stop all ;;
-    ollama:run)
-      _launcher_ollama_pick installed 'Запустить модель' || return 10
-      model="$REPLY"
-      ollama run "$model" ;;
-    ollama:show)
-      _launcher_ollama_pick installed 'Информация о модели' || return 10
-      model="$REPLY"
-      ollama show "$model" ;;
-    codex:start) codex ;;
-    codex:resume) codex resume ;;
     vpn:udp) _launcher_vpn_start udp ;;
     vpn:tcp) _launcher_vpn_start tcp ;;
-    homebrew:list) _qm_brew_browse ;;
-    homebrew:update) brew update ;;
-    homebrew:doctor) brew doctor ;;
-    homebrew:upgrade)
-      _launcher_prompt 'Обновить установленные пакеты? [y/n]' yesno || return 10
-      [[ "$REPLY" == yes ]] && brew upgrade ;;
     git:status) git status ;;
     git:log) _qm_git_log_browse ;;
     git:branch) _qm_git_branches_browse ;;
@@ -1337,28 +1051,62 @@ _launcher_action() {
 }
 
 # ============================================================
+# Illuminated Apple logo (PROLED XDR only)
+# ============================================================
+
+_qm_logo_supported() {
+  # The current Mac15,9 lacks the hardware; do not write its settings.
+  local model displays
+  model=$(sysctl -n hw.model 2>/dev/null) || return 1
+  [[ "$model" == Mac15,9 ]] && return 1
+  displays=$(system_profiler SPDisplaysDataType 2>/dev/null) || return 1
+  print -r -- "$displays" | grep -Eiq 'PROLED[[:space:]]+XDR'
+}
+
+_qm_logo_menu() {
+  local selected action
+  if ! _qm_logo_supported; then
+    print -r -- 'Управление подсветкой доступно только на MacBook Pro с PROLED XDR.'
+    print -r -- 'На текущей модели без подсвечиваемого логотипа команда не выполняется.'
+    _qm_after
+    return $?
+  fi
+  selected=$(printf '%s\n' \
+    'off|Выключить подсветку' \
+    'on|Включить подсветку (режим Apple)' | \
+    _launcher_select 'Подсветка логотипа Apple') || return 11
+  action="${selected%%|*}"
+  case "$action" in
+    off) sudo defaults write com.apple.CoreBrightness LEBacklightMode -int 0 ;;
+    on) sudo defaults delete com.apple.CoreBrightness LEBacklightMode ;;
+  esac
+  local result=$?
+  (( result == 0 )) && print -r -- 'Настройка применена.' || print -r -- 'Не удалось изменить настройку.'
+  _qm_after
+  return $?
+}
+
+# ============================================================
 # Main menu
 # ============================================================
 
 launcher() {
-  local selected category git_info rc
+  local selected category rc
   local -a menu_items
   if ! command -v fzf >/dev/null 2>&1; then
     print -r -- 'Не найден fzf. Установи: brew install fzf'
     return 1
   fi
-  while true; do
-    git_info=$(_launcher_git_status)
+  [[ -o interactive && -t 0 && -t 1 && -t 2 ]] || { print -r -- "Quick Menu требует интерактивный терминал."; return 1; }
+  while [[ -t 2 ]]; do
     menu_items=(
       'vpn|Yandex VPN|UDP / TCP'
-      'ollama|Ollama|Управление моделями'
       'hermes|Hermes|AI-агенты / профили'
-      'codex|Codex|CLI'
       'chatgpt|ChatGPT|Desktop'
+      'logo|Логотип Apple|Подсветка (PROLED XDR)'
       'network|Сетевые утилиты|Ping / DNS / HTTP / TCP'
       'devtools|Инструменты разработчика|UUID / JSON / Base64 / JWT'
-      'homebrew|Homebrew|Пакеты / Обслуживание'
-      "git|Git|$git_info"
+      'git|Git|Команды по запросу'
       'python|Python|Окружение'
       'sublime|Sublime Text|Редактор'
       'vscode|VS Code|Редактор'
@@ -1376,6 +1124,7 @@ launcher() {
         [[ "$rc" == 13 ]] && return 0
         continue ;;
       hermes) _qm_hermes_browse; rc=$? ;;
+      logo) _qm_logo_menu; rc=$? ;;
       network) _launcher_network; rc=$? ;;
       devtools) _launcher_devtools; rc=$? ;;
       *) _launcher_action "$category"; rc=$? ;;
